@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shopsphere.common.exception.BadRequestException;
 import com.shopsphere.common.exception.InsufficientStockException;
 import com.shopsphere.common.exception.ResourceNotFoundException;
+import com.shopsphere.common.metrics.ShopSphereMetrics;
 import com.shopsphere.common.response.PagedResponse;
 import com.shopsphere.modules.cart.entity.Cart;
 import com.shopsphere.modules.cart.entity.CartItem;
@@ -60,6 +61,7 @@ public class OrderServiceImpl implements OrderService {
     private final AddressRepository addressRepository;
     private final InventoryLogRepository inventoryLogRepository;
     private final ObjectMapper objectMapper;
+    private final ShopSphereMetrics shopSphereMetrics;
 
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -69,26 +71,38 @@ public class OrderServiceImpl implements OrderService {
             Optional<Order> existing = orderRepository.findByIdempotencyKey(request.getIdempotencyKey());
             if (existing.isPresent()) {
                 log.info("Idempotent checkout request detected for key {}. Returning existing order.", request.getIdempotencyKey());
+                shopSphereMetrics.recordCheckout("idempotent_hit");
                 return mapToOrderResponse(existing.get());
             }
         }
 
         // 2. Fetch User & Active Cart
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
+                .orElseThrow(() -> {
+                    shopSphereMetrics.recordCheckout("rejected");
+                    return new ResourceNotFoundException("User", "id", userId);
+                });
 
         Cart cart = cartRepository.findByUserId(userId)
-                .orElseThrow(() -> new BadRequestException("No active shopping cart found"));
+                .orElseThrow(() -> {
+                    shopSphereMetrics.recordCheckout("rejected");
+                    return new BadRequestException("No active shopping cart found");
+                });
 
         if (cart.getItems() == null || cart.getItems().isEmpty()) {
+            shopSphereMetrics.recordCheckout("rejected");
             throw new BadRequestException("Shopping cart is empty. Cannot proceed with checkout.");
         }
 
         // 3. Fetch & Validate Shipping Address
         Address address = addressRepository.findById(request.getAddressId())
-                .orElseThrow(() -> new ResourceNotFoundException("Address", "id", request.getAddressId()));
+                .orElseThrow(() -> {
+                    shopSphereMetrics.recordCheckout("rejected");
+                    return new ResourceNotFoundException("Address", "id", request.getAddressId());
+                });
 
         if (!address.getUser().getId().equals(userId)) {
+            shopSphereMetrics.recordCheckout("rejected");
             throw new BadRequestException("Invalid delivery address selected");
         }
 
@@ -119,6 +133,7 @@ public class OrderServiceImpl implements OrderService {
                     .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
 
             if (!product.isActive()) {
+                shopSphereMetrics.recordCheckout("rejected");
                 throw new BadRequestException("Product '" + product.getName() + "' is inactive and unavailable.");
             }
 
@@ -126,6 +141,7 @@ public class OrderServiceImpl implements OrderService {
             if (product.getStockQuantity() < requestedQty) {
                 log.warn("Checkout stock exhaustion for product {}. Requested: {}, Available: {}",
                         product.getName(), requestedQty, product.getStockQuantity());
+                shopSphereMetrics.recordCheckout("insufficient_stock");
                 throw new InsufficientStockException(product.getName(), requestedQty, product.getStockQuantity());
             }
 
@@ -173,6 +189,7 @@ public class OrderServiceImpl implements OrderService {
         cart.getItems().clear();
         cartRepository.save(cart);
 
+        shopSphereMetrics.recordCheckout("success");
         log.info("Order successfully created: {} for user: {} with {} items, total: {}",
                 orderNumber, user.getEmail(), orderItems.size(), totalAmount);
 

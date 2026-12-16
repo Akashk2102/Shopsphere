@@ -54,7 +54,9 @@ flowchart TD
 | **Security & IAM** | JSON Web Tokens (JJWT 0.12.5), BCrypt Password Hashing, RBAC (`ROLE_CUSTOMER`, `ROLE_ADMIN`) |
 | **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, Axios, Lucide React Icons |
 | **Containerization**| Docker, Docker Compose, Multi-stage builds, Alpine Linux, Nginx |
-| **Testing** | JUnit 5, Mockito, Spring Boot Test, H2 in-memory profile |
+| **Testing** | JUnit 5, Mockito, Spring Boot Test, MockMvc, H2 in-memory profile |
+| **Observability** | Spring Boot Actuator, Micrometer, Prometheus (`/api/v1/actuator/prometheus`) |
+| **CI/CD** | GitHub Actions (`.github/workflows/ci.yml`) |
 | **API Docs** | SpringDoc OpenAPI 3, Swagger UI (`/swagger-ui.html`) |
 
 ---
@@ -77,6 +79,14 @@ Stock is never mutated without an audit record. Every delta ($+$ or $-$) writes 
 ### 3.4 Payment Idempotency & PCI-DSS Compliance
 - **Zero Raw Card Storage:** Card numbers and CVVs never touch our backend database. The frontend interacts with a simulated tokenized terminal.
 - **Idempotency Keys:** Every checkout request generates an `Idempotency-Key` (UUID). Network retries or rapid double-clicks return the existing order safely without duplicate billing.
+
+### 3.5 Observability, Prometheus Telemetry & CI
+- **Prometheus Metrics:** `micrometer-registry-prometheus` exposes `/api/v1/actuator/prometheus` alongside `/api/v1/actuator/health` (publicly readable in [SecurityConfig.java](backend/src/main/java/com/shopsphere/common/config/SecurityConfig.java)).
+- **Custom Business Counters** ([ShopSphereMetrics.java](backend/src/main/java/com/shopsphere/common/metrics/ShopSphereMetrics.java)):
+  - `shopsphere.orders.checkout` (`outcome`: `success`, `idempotent_hit`, `insufficient_stock`, `rejected`)
+  - `shopsphere.payments.intent` (`state`: `created`, `pending_reused`, `completed`, `already_completed`, `failed`, `webhook_completed`)
+  - `shopsphere.inventory.lock.conflicts` (`type`: `optimistic_lock`, `pessimistic_lock`, `insufficient_stock`)
+- **GitHub Actions CI:** [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `mvn -B test` in `backend/`, `npm ci && npm run build` in `frontend/`, and `docker compose config -q` + `docker compose build` on pushes and pull requests to `main`.
 
 ---
 
@@ -101,6 +111,7 @@ docker-compose up --build -d
 Services will initialize:
 - **Frontend SPA (Nginx):** [http://localhost:3000](http://localhost:3000) or [http://localhost](http://localhost)
 - **Backend REST API:** [http://localhost:8080/api/v1](http://localhost:8080/api/v1)
+- **Actuator Health & Prometheus Metrics:** [http://localhost:8080/api/v1/actuator/health](http://localhost:8080/api/v1/actuator/health) & [http://localhost:8080/api/v1/actuator/prometheus](http://localhost:8080/api/v1/actuator/prometheus)
 - **Interactive Swagger UI:** [http://localhost:8080/api/v1/swagger-ui.html](http://localhost:8080/api/v1/swagger-ui.html)
 - **PostgreSQL Database:** `localhost:5432` (`shopsphere` / `shopsphere_user` / `shopsphere_pass`)
 
@@ -150,3 +161,5 @@ Open [http://localhost:5173](http://localhost:5173).
 | **Admin** | `PATCH`| `/api/v1/admin/orders/{no}/status` | Update fulfillment status |
 | **Admin** | `GET` | `/api/v1/admin/inventory/low-stock` | Low stock SKU threshold alarms |
 | **Admin** | `POST` | `/api/v1/admin/inventory/restock` | Restock SKU with audit justification |
+| **Observability** | `GET` | `/api/v1/actuator/health` | Application health probe |
+| **Observability** | `GET` | `/api/v1/actuator/prometheus` | Prometheus metrics scrape endpoint |

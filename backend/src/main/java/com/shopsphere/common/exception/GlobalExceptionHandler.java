@@ -1,8 +1,12 @@
 package com.shopsphere.common.exception;
 
+import com.shopsphere.common.metrics.ShopSphereMetrics;
 import com.shopsphere.common.response.ApiResponse;
+import jakarta.persistence.PessimisticLockException;
+import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -21,9 +25,11 @@ import java.util.Map;
  * Intercepts all exceptions across all REST controllers and returns consistent JSON error payloads.
  */
 @RestControllerAdvice
+@RequiredArgsConstructor
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+    private final ShopSphereMetrics shopSphereMetrics;
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ApiResponse<Void>> handleResourceNotFound(ResourceNotFoundException ex) {
@@ -40,14 +46,24 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(InsufficientStockException.class)
     public ResponseEntity<ApiResponse<Void>> handleInsufficientStock(InsufficientStockException ex) {
         log.warn("Inventory conflict: {}", ex.getMessage());
+        shopSphereMetrics.recordInventoryLockConflict("insufficient_stock");
         return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiResponse.error(ex.getMessage()));
     }
 
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
     public ResponseEntity<ApiResponse<Void>> handleOptimisticLockFailure(ObjectOptimisticLockingFailureException ex) {
         log.warn("Optimistic lock conflict: The resource was modified concurrently by another transaction.");
+        shopSphereMetrics.recordInventoryLockConflict("optimistic_lock");
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(ApiResponse.error("Concurrent modification conflict. Please retry the operation."));
+    }
+
+    @ExceptionHandler({PessimisticLockingFailureException.class, PessimisticLockException.class})
+    public ResponseEntity<ApiResponse<Void>> handlePessimisticLockFailure(Exception ex) {
+        log.warn("Pessimistic inventory lock conflict: {}", ex.getMessage());
+        shopSphereMetrics.recordInventoryLockConflict("pessimistic_lock");
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ApiResponse.error("Inventory lock conflict while processing concurrent request. Please retry."));
     }
 
     @ExceptionHandler(BadCredentialsException.class)

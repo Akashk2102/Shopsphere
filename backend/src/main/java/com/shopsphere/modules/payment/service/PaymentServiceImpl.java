@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shopsphere.common.exception.BadRequestException;
 import com.shopsphere.common.exception.ResourceNotFoundException;
+import com.shopsphere.common.metrics.ShopSphereMetrics;
 import com.shopsphere.modules.order.entity.Order;
 import com.shopsphere.modules.order.entity.OrderStatus;
 import com.shopsphere.modules.order.repository.OrderRepository;
@@ -35,6 +36,7 @@ public class PaymentServiceImpl implements PaymentService {
     private final PaymentRepository paymentRepository;
     private final OrderRepository orderRepository;
     private final ObjectMapper objectMapper;
+    private final ShopSphereMetrics shopSphereMetrics;
 
     @Override
     @Transactional
@@ -58,6 +60,7 @@ public class PaymentServiceImpl implements PaymentService {
         if (existingOpt.isPresent() && existingOpt.get().getPaymentStatus() == PaymentStatus.PENDING) {
             payment = existingOpt.get();
             reference = payment.getPaymentReference();
+            shopSphereMetrics.recordPaymentIntentState("pending_reused");
         } else {
             reference = "pi_test_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
             payment = Payment.builder()
@@ -68,6 +71,7 @@ public class PaymentServiceImpl implements PaymentService {
                     .amount(order.getTotalAmount())
                     .build();
             payment = paymentRepository.save(payment);
+            shopSphereMetrics.recordPaymentIntentState("created");
         }
 
         String clientSecret = reference + "_secret_" + UUID.randomUUID().toString().substring(0, 12);
@@ -98,6 +102,7 @@ public class PaymentServiceImpl implements PaymentService {
 
         if (payment.getPaymentStatus() == PaymentStatus.COMPLETED) {
             log.info("Payment {} was already completed.", payment.getPaymentReference());
+            shopSphereMetrics.recordPaymentIntentState("already_completed");
             return mapToPaymentResponse(payment);
         }
 
@@ -125,6 +130,7 @@ public class PaymentServiceImpl implements PaymentService {
             order.setStatus(OrderStatus.PAID);
             orderRepository.save(order);
 
+            shopSphereMetrics.recordPaymentIntentState("completed");
             log.info("Payment {} APPROVED! Order {} transitioned to PAID.",
                     payment.getPaymentReference(), order.getOrderNumber());
 
@@ -141,6 +147,7 @@ public class PaymentServiceImpl implements PaymentService {
 
             paymentRepository.save(payment);
 
+            shopSphereMetrics.recordPaymentIntentState("failed");
             log.warn("Payment {} DECLINED for Order {}", payment.getPaymentReference(), order.getOrderNumber());
             throw new BadRequestException("Simulated Payment Declined: The test card has insufficient funds or was declined.");
         }
@@ -179,6 +186,7 @@ public class PaymentServiceImpl implements PaymentService {
                         Order order = payment.getOrder();
                         order.setStatus(OrderStatus.PAID);
                         orderRepository.save(order);
+                        shopSphereMetrics.recordPaymentIntentState("webhook_completed");
                         log.info("Webhook updated Order {} to PAID via paymentRef {}", order.getOrderNumber(), paymentRef);
                     }
                 }

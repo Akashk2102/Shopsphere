@@ -3,6 +3,9 @@ package com.shopsphere.modules.order;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shopsphere.common.exception.BadRequestException;
 import com.shopsphere.common.exception.InsufficientStockException;
+import com.shopsphere.common.metrics.ShopSphereMetrics;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.shopsphere.modules.cart.entity.Cart;
 import com.shopsphere.modules.cart.entity.CartItem;
 import com.shopsphere.modules.cart.repository.CartItemRepository;
@@ -69,6 +72,11 @@ public class OrderServiceTest {
 
     @Spy
     private ObjectMapper objectMapper = new ObjectMapper();
+
+    private final MeterRegistry meterRegistry = new SimpleMeterRegistry();
+
+    @Spy
+    private ShopSphereMetrics shopSphereMetrics = new ShopSphereMetrics(meterRegistry);
 
     @InjectMocks
     private OrderServiceImpl orderService;
@@ -163,6 +171,10 @@ public class OrderServiceTest {
 
         // Verify cart items were cleared
         verify(cartItemRepository, times(1)).deleteByCartId(20L);
+
+        // Verify checkout success metric incremented
+        assertEquals(1.0, meterRegistry.get(ShopSphereMetrics.ORDER_CHECKOUT_METRIC)
+                .tag("outcome", "success").counter().count());
     }
 
     @Test
@@ -187,6 +199,8 @@ public class OrderServiceTest {
         assertEquals(1, product.getStockQuantity());
         verify(orderRepository, never()).save(any(Order.class));
         verify(cartItemRepository, never()).deleteByCartId(any());
+        assertEquals(1.0, meterRegistry.get(ShopSphereMetrics.ORDER_CHECKOUT_METRIC)
+                .tag("outcome", "insufficient_stock").counter().count());
     }
 
     @Test
